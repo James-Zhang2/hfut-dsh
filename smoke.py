@@ -70,14 +70,38 @@ with tempfile.TemporaryDirectory() as tmp:
     home = pathlib.Path(tmp)
     if os.name == "nt":
         from playwright.sync_api import sync_playwright
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        import threading
 
-        with sync_playwright() as pw:
+        class Portal(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                if self.headers.get("Cookie") == "test=mock":
+                    self.send_response(405)
+                    self.end_headers()
+                    self.wfile.write(b'{"type":"MethodNotAllowed"}')
+                else:
+                    self.send_response(200)
+                    self.send_header("Set-Cookie", "test=mock; Path=/; HttpOnly")
+                    self.end_headers()
+                    self.wfile.write(b"Login complete")
+
+        with (
+            ThreadingHTTPServer(("127.0.0.1", 0), Portal) as portal,
+            sync_playwright() as pw,
+        ):
+            threading.Thread(target=portal.serve_forever, daemon=True).start()
+            origin = f"http://127.0.0.1:{portal.server_port}"
             browser = pw.chromium.launch(channel="msedge", headless=True)
-            page = browser.new_page()
-            page.set_content("<title>HFUT</title>")
-            assert page.title() == "HFUT"
+            # Exercise the same helper against a local test origin, without a campus account.
+            from edge_login import edge_login
+
+            assert edge_login(browser, "/fixture", origin) == "test=mock"
             browser.close()
-            print("Edge OK")
+            portal.shutdown()
+            print("Edge login fixture OK")
     config = home / ".config" / "hfut-dsh"
     config.mkdir(parents=True)
     (config / "webvpn-cookie").write_text("test=mock")

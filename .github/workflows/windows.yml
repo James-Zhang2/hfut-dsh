@@ -14,10 +14,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install -g @deepseek-ai/dsh@0.2.2-rc.5
+      - run: npm install -g --no-audit --no-fund --fetch-retries=1 @deepseek-ai/dsh@0.2.2-rc.5
       - run: ./install.ps1
       - shell: pwsh
         run: |
           & "$env:LOCALAPPDATA\hfut-dsh\dsh-hfut.cmd" --help
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py
+          $result = & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py
+          if ($LASTEXITCODE -ne 0) { throw 'Harness failed' }
+          $result
+          if (($result -join " ") -notmatch "HFUT_OK") { throw 'Missing model response' }

@@ -95,39 +95,16 @@ def login(stale=None):
         return value
 
 
-def edge_login(browser):
-    endpoint = "https://webvpn.hfut.edu.cn" + base + "/v1/chat/completions"
-    context = browser.new_context()
-    page = context.new_page()
-    page.goto(endpoint, wait_until="domcontentloaded", timeout=60000)
-    # Probe only the fixed destination. Do not follow a login redirect.
-    for _ in range(300):
-        if page.is_closed():
-            break
-        check = context.request.get(endpoint, max_redirects=0, timeout=15000)
-        try:
-            if check.status == 405 and "MethodNotAllowed" in check.text():
-                value = "; ".join(
-                    item["name"] + "=" + item["value"]
-                    for item in context.cookies([endpoint])
-                    if item["domain"].lstrip(".") == "webvpn.hfut.edu.cn"
-                )
-                if value:
-                    return value
-        finally:
-            check.dispose()
-        page.wait_for_timeout(3000)
-    sys.exit("WebVPN 登录未完成")
-
-
 def open_login():
     if os.name == "nt":
         from playwright.sync_api import sync_playwright
+        sys.path.insert(0, str(root))
+        from edge_login import edge_login
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="msedge", headless=False)
             try:
-                return edge_login(browser)
+                return edge_login(browser,base)
             finally:
                 browser.close()
 
