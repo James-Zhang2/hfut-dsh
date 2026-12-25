@@ -1,10 +1,12 @@
 # hfut-dsh
 
-在 macOS 和 Windows 终端使用合肥工业大学 AI 平台提供的 DeepSeek 模型运行 [DeepSeek Harness CLI](https://github.com/deepseek-ai/deepseek-harness)。默认通过学校 WebVPN 访问，支持连续对话、单次提问和会话过期后重新登录。
+默认通过学校 WebVPN 访问，支持连续对话、单次提问和会话过期后重新登录。
+
+在终端使用合肥工业大学 AI 平台提供的 DeepSeek 模型运行 [DeepSeek Harness CLI](https://github.com/deepseek-ai/deepseek-harness)。
 
 非官方个人项目。使用者需要自己的 HFUT 账号、WebVPN 访问权限和学校 AI 平台的 API Key。请遵守学校的使用规定。
 
-## Windows 11 安装
+## Windows 安装
 
 需要 Microsoft Edge、Python 3.11 或 3.12（确保 `python` 可用）、Node.js 24.9+、[Bun](https://bun.sh/) 和 Git。在 PowerShell 中运行以下命令。已安装兼容的 npm 版 Harness 时，可以省略 Bun 和 `-WithHarness` 参数。
 
