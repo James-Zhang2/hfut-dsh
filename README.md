@@ -9,7 +9,7 @@
 需要 Microsoft Edge、Python 3.11 或 3.12（确保 `python` 可用）、Node.js 24.9+ 和 Git。在 PowerShell 中运行以下命令。已安装匹配版本的 npm 版 Harness 可跳过第一行。
 
 ```powershell
-npm.cmd install -g @deepseek-ai/dsh@0.2.2-rc.5
+npm.cmd install -g --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5
 git clone https://github.com/James-Zhang2/hfut-dsh.git
 cd hfut-dsh
 .\install.ps1

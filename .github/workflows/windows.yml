@@ -14,7 +14,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: npm install -g --no-audit --no-fund --fetch-retries=1 @deepseek-ai/dsh@0.2.2-rc.5
+      - run: npm install -g --ignore-scripts --no-audit --no-fund --fetch-retries=1 --fetch-timeout=30000 --loglevel=http @deepseek-ai/dsh@0.2.2-rc.5
       - run: ./install.ps1
       - shell: pwsh
         run: |
