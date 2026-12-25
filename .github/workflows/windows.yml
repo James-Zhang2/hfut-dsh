@@ -1,4 +1,4 @@
-name: Windows
+name: macOS and Windows
 on: [push, workflow_dispatch]
 permissions:
   contents: read
@@ -11,6 +11,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m unittest test_events
       - run: python -m pip install playwright
       - run: python -X utf8 smoke.py --edge-only
   smoke:
@@ -31,7 +32,31 @@ jobs:
           & "$env:LOCALAPPDATA\hfut-dsh\dsh-hfut.cmd" --help
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $env:PATH = "$env:LOCALAPPDATA\hfut-dsh\cli;$env:PATH"
-          $result = & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py
+          $result = & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py --installed
           if ($LASTEXITCODE -ne 0) { throw 'Harness failed' }
           $result
           if (($result -join " ") -notmatch "HFUT_OK") { throw 'Missing model response' }
+          & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py --installed --web
+          if ($LASTEXITCODE -ne 0) { throw 'Web failed' }
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+      - run: |
+          mkdir -p "$RUNNER_TEMP/cli"
+          echo '{"private":true}' > "$RUNNER_TEMP/cli/package.json"
+          bun add --cwd "$RUNNER_TEMP/cli" --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5
+          export PATH="$RUNNER_TEMP/cli/node_modules/.bin:$PATH"
+          ./install.sh
+          "$HOME/.local/bin/dsh-hfut" --help
+          python3 -m unittest test_events
+          python3 smoke.py --installed | grep HFUT_OK
+          python3 smoke.py --installed --web

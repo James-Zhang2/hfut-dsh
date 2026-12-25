@@ -10,7 +10,7 @@ if args[:1] == ["headless"]:
     args.pop(0)
 if args and args[0] == "--help":
     print(
-        "dsh-hfut [--campus] [--login] [--set-key] [问题或 headless 参数]  默认自动复用 WebVPN 登录。--campus 仅用于可信校内 HTTP 网络。"
+        "dsh-hfut [--campus] [--login] [--set-key] [web | 问题或 headless 参数]  默认自动复用 WebVPN 登录。--campus 仅用于可信校内 HTTP 网络。"
     )
     sys.exit()
 if not shutil.which("dsh"):
@@ -98,13 +98,14 @@ def login(stale=None):
 def open_login():
     if os.name == "nt":
         from playwright.sync_api import sync_playwright
+
         sys.path.insert(0, str(root))
         from edge_login import edge_login
 
         with sync_playwright() as pw:
             browser = pw.chromium.launch(channel="msedge", headless=False)
             try:
-                return edge_login(browser,base)
+                return edge_login(browser, base)
             finally:
                 browser.close()
 
@@ -208,6 +209,81 @@ if model not in ids:
 nonce = secrets.token_hex(32)
 
 
+def message_events(msg):
+    if (
+        not isinstance(msg, dict)
+        or msg.get("type") != "message"
+        or not msg.get("stop_reason")
+        or not isinstance(msg.get("content"), list)
+        or msg.get("error")
+    ):
+        raise ValueError("incomplete Messages response")
+
+    def event(kind, **fields):
+        return (
+            "event: "
+            + kind
+            + "\ndata: "
+            + json.dumps(dict(type=kind, **fields), ensure_ascii=False)
+            + "\n\n"
+        ).encode()
+
+    usage = msg.get("usage") or {}
+    start = dict(
+        msg,
+        content=[],
+        stop_reason=None,
+        stop_sequence=None,
+        usage=dict(usage, output_tokens=0),
+    )
+    start.pop("error", None)
+    out = [event("message_start", message=start)]
+    for i, b in enumerate(msg["content"]):
+        kind = b["type"]
+        initial = dict(b)
+        deltas = []
+        if kind in ("thinking", "text"):
+            val = initial.pop(kind)
+            initial[kind] = ""
+            if not isinstance(val, str):
+                raise ValueError()
+            for j in range(0, len(val), 512):
+                deltas.append({"type": kind + "_delta", kind: val[j : j + 512]})
+            if kind == "thinking":
+                sig = initial.pop("signature", None)
+                if sig:
+                    deltas.append({"type": "signature_delta", "signature": sig})
+        elif kind in ("tool_use", "server_tool_use"):
+            if (
+                not isinstance(b.get("input"), dict)
+                or not b.get("id")
+                or not b.get("name")
+            ):
+                raise ValueError()
+            initial["input"] = {}
+            deltas.append(
+                {
+                    "type": "input_json_delta",
+                    "partial_json": json.dumps(b["input"], ensure_ascii=False),
+                }
+            )
+        out.append(event("content_block_start", index=i, content_block=initial))
+        out.extend(event("content_block_delta", index=i, delta=d) for d in deltas)
+        out.append(event("content_block_stop", index=i))
+    out.append(
+        event(
+            "message_delta",
+            delta={
+                "stop_reason": msg["stop_reason"],
+                "stop_sequence": msg.get("stop_sequence"),
+            },
+            usage=usage,
+        )
+    )
+    out.append(event("message_stop"))
+    return b"".join(out)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -252,7 +328,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = json.loads(self.rfile.read(int(n)))
             data["model"] = model
-            data["max_tokens"] = min(8192, data.get("max_tokens", 8192))
+            messages = self.path.partition("?")[0] == "/v1/messages"
+            convert = messages and data.get("stream") is True
+            if messages:
+                data["stream"] = False
+                data["max_tokens"] = min(8192, data.get("max_tokens", 8192))
             c, r = forward(self.path, json.dumps(data).encode())
         except (OSError, http.client.HTTPException, ValueError, TypeError):
             return self.send_error(502)
@@ -260,6 +340,26 @@ class Handler(BaseHTTPRequestHandler):
             ct = r.getheader("Content-Type", "application/json")
             if 300 <= r.status < 400 or "html" in ct:
                 return self.send_error(503, "Restart dsh to renew WebVPN")
+            if convert and r.status == 200:
+                # Validate the entire reply before sending any successful SSE headers.
+                try:
+                    payload = message_events(json.loads(r.read()))
+                except (
+                    http.client.HTTPException,
+                    OSError,
+                    ValueError,
+                    TypeError,
+                    KeyError,
+                    AttributeError,
+                ):
+                    return self.send_error(502, "Incomplete upstream Messages response")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             self.send_response(r.status)
             self.send_header("Content-Type", ct)
             self.send_header("Connection", "close")
@@ -300,7 +400,19 @@ with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
                 ]
             )
         )
-        cmd = [shutil.which("dsh"), "headless", "--patch", str(patch)]
+        profile = "headless"
+        if args[:1] == ["web"]:
+            profile = "web"
+            args = args[1:]
+            if any(
+                a not in ("--port", "--no-open", "--help")
+                and not a.isdecimal()
+                and not (a.startswith("--port=") and a[7:].isdecimal())
+                for a in args
+            ):
+                sys.exit("网页版仅支持 --port 端口号、--no-open 和 --help")
+            args = ["--host", "127.0.0.1", *args]
+        cmd = [shutil.which("dsh"), profile, "--patch", str(patch)]
 
         if os.name == "nt" and cmd[0].lower().endswith((".cmd", ".bat")):
             # Avoid parsing user prompts with cmd.exe.

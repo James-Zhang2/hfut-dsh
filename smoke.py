@@ -4,6 +4,12 @@ import io, json, os, pathlib, sys, tempfile, http.client, runpy
 from unittest.mock import patch
 
 source = pathlib.Path(__file__).with_name("dsh-hfut")
+if "--installed" in sys.argv:
+    source = (
+        pathlib.Path(os.environ["LOCALAPPDATA"]) / "hfut-dsh" / "run.py"
+        if os.name == "nt"
+        else pathlib.Path.home() / ".local/share/hfut-dsh/dsh-hfut"
+    )
 
 
 class Upstream:
@@ -20,40 +26,19 @@ class Upstream:
             ct = "application/json"
         else:
             assert json.loads(body)["model"] == "DeepSeek-Flash"
-            ct = "text/event-stream"
-            msg = dict(
-                id="msg_test",
-                type="message",
-                role="assistant",
-                model="deepseek-flash",
-                content=[],
-                stop_reason=None,
-                stop_sequence=None,
-                usage=dict(input_tokens=1, output_tokens=0),
-            )
-            events = [
-                dict(type="message_start", message=msg),
+            assert json.loads(body)["stream"] is False
+            ct = "application/json"
+            data = json.dumps(
                 dict(
-                    type="content_block_start",
-                    index=0,
-                    content_block=dict(type="text", text=""),
-                ),
-                dict(
-                    type="content_block_delta",
-                    index=0,
-                    delta=dict(type="text_delta", text="HFUT_OK"),
-                ),
-                dict(type="content_block_stop", index=0),
-                dict(
-                    type="message_delta",
-                    delta=dict(stop_reason="end_turn", stop_sequence=None),
-                    usage=dict(output_tokens=1),
-                ),
-                dict(type="message_stop"),
-            ]
-            data = "".join(
-                "event: " + e["type"] + "\ndata: " + json.dumps(e) + "\n\n"
-                for e in events
+                    id="msg_test",
+                    type="message",
+                    role="assistant",
+                    model="deepseek-flash",
+                    content=[dict(type="text", text="HFUT_OK")],
+                    stop_reason="end_turn",
+                    stop_sequence=None,
+                    usage=dict(input_tokens=1, output_tokens=2),
+                )
             )
         self.r = io.BytesIO(data.encode())
         self.r.status = 200
@@ -102,14 +87,63 @@ with tempfile.TemporaryDirectory() as tmp:
             browser.close()
             portal.shutdown()
             print("Edge login fixture OK")
-    if "--edge-only" in sys.argv: sys.exit(0)
+    if "--edge-only" in sys.argv:
+        sys.exit(0)
     config = home / ".config" / "hfut-dsh"
     config.mkdir(parents=True)
     (config / "webvpn-cookie").write_text("test=mock")
-    sys.argv = [str(source), "只回复 HFUT_OK"]
+    import subprocess, socket, time
+
+    web = "--web" in sys.argv
+    real_popen = subprocess.Popen
+
+    checked = []
+
+    def launch(command, **kwargs):
+        if not web:
+            return real_popen(command, **kwargs)
+        kwargs["stdout"] = subprocess.DEVNULL
+        proc = real_popen(command, **kwargs)
+        try:
+            for _ in range(120):
+                if proc.poll() is not None:
+                    raise RuntimeError("Web exited early")
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
+                try:
+                    conn.request("GET", "/")
+                    response = conn.getresponse()
+                    if response.status in (200, 401, 403):
+                        checked.append(response.status)
+                        print("Web OK", response.status, flush=True)
+                        break
+                except OSError:
+                    pass
+                finally:
+                    conn.close()
+                time.sleep(0.25)
+            else:
+                raise RuntimeError("Web did not start")
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(timeout=10)
+        return proc
+
+    if web:
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        sys.argv = [str(source), "web", "--no-open", "--port", str(port)]
+    else:
+        sys.argv = [str(source), "只回复 HFUT_OK"]
     with (
+        patch.object(subprocess, "Popen", launch),
         patch.object(pathlib.Path, "home", return_value=home),
         patch.object(http.client, "HTTPSConnection", Upstream),
         patch.dict(os.environ, HFUT_API_KEY="fixture", DSH_HOME=str(home / "dsh")),
     ):
-        runpy.run_path(str(source), run_name="__main__")
+        try:
+            runpy.run_path(str(source), run_name="__main__")
+        except SystemExit as exc:
+            if not web or not checked:
+                raise
