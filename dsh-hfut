@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+import shutil
+import os, sys, subprocess, threading, secrets, json, getpass, http.client, pathlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+root = pathlib.Path(__file__).resolve().parent
+base = "/http/77726476706e69737468656265737421a1a013d2746126022a5bc7fec802"
+args = sys.argv[1:]
+if args[:1] == ["headless"]:
+    args.pop(0)
+if args and args[0] == "--help":
+    print(
+        "dsh-hfut [--campus] [--login] [--set-key] [问题或 headless 参数]  默认自动复用 WebVPN 登录。--campus 仅用于可信校内 HTTP 网络。"
+    )
+    sys.exit()
+if not shutil.which("dsh"):
+    sys.exit("请先安装 DeepSeek Harness CLI (dsh)")
+folder = pathlib.Path.home() / ".config" / "hfut-dsh"
+folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+if folder.is_symlink() or (os.name != "nt" and folder.stat().st_uid != os.getuid()):
+    sys.exit("配置目录异常")
+folder.chmod(0o700)
+
+
+def read(name):
+    p = folder / name
+    if p.is_symlink():
+        sys.exit("凭据文件不应为符号链接")
+    if not p.exists():
+        return ""
+    p.chmod(0o600)
+    return p.read_text().strip()
+
+
+def save(name, data):
+    import tempfile
+
+    with tempfile.NamedTemporaryFile(mode="w", dir=folder, delete=False) as f:
+        f.write(data)
+    os.replace(f.name, folder / name)
+
+
+flags = set()
+while args and args[0] in ("--campus", "--set-key", "--login"):
+    flags.add(args.pop(0))
+campus = "--campus" in flags
+env_key = os.environ.pop("HFUT_API_KEY", "")
+key = env_key or read("api-key")
+
+
+def prompt():
+    if not sys.stdin.isatty():
+        try:
+            os.close(os.open("/dev/tty", os.O_RDONLY))
+        except OSError:
+            sys.exit("请先在终端运行 dsh-hfut --set-key")
+    k = getpass.getpass("HFUT API Key（隐藏输入，输入后立即保存在本机）: ").strip()
+    if not k or not k.isascii() or not k.isprintable():
+        sys.exit("密钥格式错误")
+    save("api-key", k)
+    print("密钥已保存至 ~/.config/hfut-dsh/api-key", file=sys.stderr)
+    return k
+
+
+if not key or "--set-key" in flags:
+    key = prompt()
+if "--set-key" in flags and not args:
+    sys.exit(0)
+
+
+def login(stale=None):
+
+    with (folder / "login.lock").open("a") as lock:
+        if os.name == "nt":
+            import msvcrt, time
+
+            lock.seek(0)
+            for _ in range(900):
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    time.sleep(1)
+            else:
+                sys.exit("等待其他登录窗口超时")
+        else:
+            import fcntl
+
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        cached = read("webvpn-cookie")
+        if stale is not None and cached and cached != stale:
+            return cached
+        value = open_login()
+        save("webvpn-cookie", value)
+        return value
+
+
+def edge_login(browser):
+    endpoint = "https://webvpn.hfut.edu.cn" + base + "/v1/chat/completions"
+    context = browser.new_context()
+    page = context.new_page()
+    page.goto(endpoint, wait_until="domcontentloaded", timeout=60000)
+    # Probe only the fixed destination. Do not follow a login redirect.
+    for _ in range(300):
+        if page.is_closed():
+            break
+        check = context.request.get(endpoint, max_redirects=0, timeout=15000)
+        try:
+            if check.status == 405 and "MethodNotAllowed" in check.text():
+                value = "; ".join(
+                    item["name"] + "=" + item["value"]
+                    for item in context.cookies([endpoint])
+                    if item["domain"].lstrip(".") == "webvpn.hfut.edu.cn"
+                )
+                if value:
+                    return value
+        finally:
+            check.dispose()
+        page.wait_for_timeout(3000)
+    sys.exit("WebVPN 登录未完成")
+
+
+def open_login():
+    if os.name == "nt":
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(channel="msedge", headless=False)
+            try:
+                return edge_login(browser)
+            finally:
+                browser.close()
+
+    print("请在 WebVPN 窗口完成登录。", file=sys.stderr)
+    r, w = os.pipe()
+    with os.fdopen(r, "rb") as pipe:
+        child = subprocess.Popen(
+            [root / "hfut-login"], env=dict(os.environ, HFUT_PIPE=str(w)), pass_fds=(w,)
+        )
+        os.close(w)
+        value = pipe.read().decode()
+        if child.wait() or not value:
+            sys.exit("WebVPN 登录未完成")
+        return value
+
+
+if campus:
+    print("正在使用校内明文 HTTP 接口。", file=sys.stderr)
+    cookie = ""
+else:
+    cookie = read("webvpn-cookie") if "--login" not in flags else ""
+if not campus and not cookie:
+    cookie = login(None if "--login" in flags else "")
+
+
+def request(method, path, body=None):
+    c = (
+        http.client.HTTPConnection("172.31.243.207", timeout=300)
+        if campus
+        else http.client.HTTPSConnection("webvpn.hfut.edu.cn", timeout=300)
+    )
+    h = {
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+        "anthropic-version": "2023-06-01",
+    }
+
+    if cookie:
+        h["Cookie"] = cookie
+    c.request(method, ("" if campus else base) + path, body, h)
+    return c, c.getresponse()
+
+
+def expired(r):
+    return 300 <= r.status < 400 or "html" in r.getheader("Content-Type", "").lower()
+
+
+def models():
+    global cookie, key
+    renewed = False
+    replaced = False
+    while True:
+        c, res = request("GET", "/v1/models")
+        try:
+            if expired(res) and not campus and not renewed:
+                renewed = True
+                cookie = login(cookie)
+                continue
+            if res.status == 401 and not replaced:
+                replaced = True
+                print("学校接口拒绝了当前密钥，请重新输入。", file=sys.stderr)
+                key = prompt()
+                continue
+            if res.status != 200 or expired(res):
+                sys.exit(f"获取模型失败 HTTP {res.status}，请检查密钥或使用 --login")
+            ids = [x["id"] for x in json.load(res)["data"]]
+            if not ids:
+                sys.exit("学校账号没有可用模型")
+
+            return ids
+        finally:
+            c.close()
+
+
+ids = models()
+renew_lock = threading.Lock()
+
+
+def forward(path, body):
+    global cookie
+    old = cookie
+    c, r = request("POST", path, body)
+    if not campus and expired(r):
+        c.close()
+        with renew_lock:
+            if old == cookie:
+                new = read("webvpn-cookie")
+                if not new or new == old:
+                    new = login(old)
+                cookie = new
+        c, r = request("POST", path, body)
+
+    return c, r
+
+
+model = os.getenv("HFUT_MODEL") or next(
+    (i for i in ids if "deepseek" in i.lower() and "flash" in i.lower()), None
+)
+if model not in ids:
+    sys.exit("请用 HFUT_MODEL 指定可用模型：" + ", ".join(ids))
+nonce = secrets.token_hex(32)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        if (
+            self.headers.get("x-api-key") != nonce
+            and self.headers.get("Authorization") != "Bearer " + nonce
+        ):
+            return self.send_error(403)
+        if self.path.split("?")[0] not in ("/v1/models", "/models"):
+            return self.send_error(404)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(
+            json.dumps(
+                {
+                    "object": "list",
+                    "data": [
+                        {
+                            "id": "deepseek-flash",
+                            "object": "model",
+                            "owned_by": "deepseek",
+                        }
+                    ],
+                }
+            ).encode()
+        )
+
+    def do_POST(self):
+        if (
+            self.headers.get("x-api-key") != nonce
+            and self.headers.get("Authorization") != "Bearer " + nonce
+        ):
+            return self.send_error(403)
+        if self.path.split("?")[0] not in ("/v1/messages", "/v1/messages/count_tokens"):
+            return self.send_error(404)
+        n = self.headers.get("Content-Length", "")
+        if not n.isdecimal() or len(n) > 8 or int(n) > 64000000:
+            return self.send_error(400)
+        try:
+            data = json.loads(self.rfile.read(int(n)))
+            data["model"] = model
+            data["max_tokens"] = min(8192, data.get("max_tokens", 8192))
+            c, r = forward(self.path, json.dumps(data).encode())
+        except (OSError, http.client.HTTPException, ValueError, TypeError):
+            return self.send_error(502)
+        try:
+            ct = r.getheader("Content-Type", "application/json")
+            if 300 <= r.status < 400 or "html" in ct:
+                return self.send_error(503, "Restart dsh to renew WebVPN")
+            self.send_response(r.status)
+            self.send_header("Content-Type", ct)
+            self.send_header("Connection", "close")
+            self.end_headers()
+            while data := r.read1(65536):
+                self.wfile.write(data)
+        except OSError:
+            pass
+        finally:
+            c.close()
+
+
+with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not k.startswith(("ANTHROPIC_", "CLAUDE_CODE_USE_"))
+        and k not in ("CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY")
+    }
+    import tempfile
+
+    env["DSH_HFUT_TOKEN"] = nonce
+    env.pop("DEEPSEEK_API_KEY", None)
+    print("HFUT · " + model, file=sys.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        patch = pathlib.Path(tmp) / "hfut.yml"
+        patch.write_text(
+            json.dumps(
+                [
+                    {
+                        "id": "llm-deepseek",
+                        "config": {
+                            "baseURL": f"http://127.0.0.1:{server.server_port}/v1",
+                            "apiKeyEnv": "DSH_HFUT_TOKEN",
+                        },
+                    }
+                ]
+            )
+        )
+        cmd = [shutil.which("dsh"), "headless", "--patch", str(patch)]
+
+        if os.name == "nt" and cmd[0].lower().endswith((".cmd", ".bat")):
+            # Avoid parsing user prompts with cmd.exe.
+            shim = pathlib.Path(cmd[0])
+            cli = (
+                shim.parent / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+            )
+            if not cli.exists() or not shutil.which("node"):
+                sys.exit("请使用 npm install -g @deepseek-ai/dsh 安装 Windows CLI")
+            cmd[:1] = [shutil.which("node"), str(cli)]
+
+        def run(extra, events=False):
+            proc = subprocess.Popen(
+                cmd + extra,
+                env=env,
+                stdout=subprocess.PIPE if events else None,
+                stderr=subprocess.PIPE,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+            def errors():
+                for line in proc.stderr:
+                    if "electron/shell/app/node_main.cc" not in line:
+                        sys.stderr.write(line)
+
+            t = threading.Thread(target=errors, daemon=True)
+            t.start()
+            sid = None
+            if events:
+                for line in proc.stdout:
+                    try:
+                        event = json.loads(line)
+                    except ValueError:
+                        continue
+                    if event.get("type") == "session":
+                        sid = event.get("sessionId")
+                    if event.get("type") == "final":
+                        print(event.get("text", ""), flush=True)
+            code = proc.wait()
+            t.join()
+            return code, sid
+
+        if args:
+            sys.exit(run(args)[0])
+        if os.name != "nt":
+            import readline
+
+        sid = None
+        print("输入 /new 新建对话，/exit 退出。")
+        while True:
+            try:
+                question = input("dsh ❯ ").strip()
+            except (EOFError, KeyboardInterrupt):
+                break
+            if question in ("/exit", "/quit"):
+                break
+            if not question:
+                continue
+            if question == "/new":
+                sid = None
+                continue
+            code, new = run(
+                ["--json"] + (["--session-id", sid] if sid else []) + ["--", question],
+                True,
+            )
+            if new:
+                sid = new
