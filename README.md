@@ -6,18 +6,17 @@
 
 ## Windows 11 安装
 
-需要 Microsoft Edge、Python 3.11 或 3.12（确保 `python` 可用）、Node.js 24.9+ 和 Git。在 PowerShell 中运行以下命令。已安装匹配版本的 npm 版 Harness 可跳过第一行。
+需要 Microsoft Edge、Python 3.11 或 3.12（确保 `python` 可用）、Node.js 24.9+、[Bun](https://bun.sh/) 和 Git。在 PowerShell 中运行以下命令。已安装兼容的 npm 版 Harness 时，可以省略 Bun 和 `-WithHarness` 参数。
 
 ```powershell
-npm.cmd install -g --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5
 git clone https://github.com/James-Zhang2/hfut-dsh.git
 cd hfut-dsh
-.\install.ps1
+.\install.ps1 -WithHarness
 $env:Path = "$env:LOCALAPPDATA\hfut-dsh;$env:Path"
 dsh-hfut
 ```
 
-安装器会创建独立 Python 环境并安装 Playwright，不改变系统 PATH。新开 PowerShell 后可直接使用 `& "$env:LOCALAPPDATA\hfut-dsh\dsh-hfut.cmd"`，或将上述 PATH 设置加入个人配置。登录时会打开独立 Edge 窗口，请完成学校认证，成功后自动关闭。Windows 凭据使用当前用户配置目录的访问权限。卸载时删除 `%LOCALAPPDATA%\hfut-dsh`，按需删除 `%USERPROFILE%\.config\hfut-dsh`。
+安装器使用 Bun 安装独立的官方 Harness 0.2.2-rc.5，由 Node.js 执行。它会创建独立 Python 环境并安装 Playwright，不改变系统 PATH。新开 PowerShell 后可直接使用 `& "$env:LOCALAPPDATA\hfut-dsh\dsh-hfut.cmd"`，或将上述 PATH 设置加入个人配置。登录时会打开独立 Edge 窗口，请完成学校认证，成功后自动关闭。Windows 凭据使用当前用户配置目录的访问权限。卸载时删除 `%LOCALAPPDATA%\hfut-dsh`，按需删除 `%USERPROFILE%\.config\hfut-dsh`。
 
 [Windows 自动测试](../../actions/workflows/windows.yml)使用真实的 Harness 和 Edge，学校响应由测试程序模拟，不使用个人凭据。
 

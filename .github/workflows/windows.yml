@@ -25,20 +25,12 @@ jobs:
         with:
           node-version: '24'
       - uses: oven-sh/setup-bun@v2
-      - shell: pwsh
-        run: |
-          $prefix = Join-Path $env:RUNNER_TEMP "cli"
-          New-Item -ItemType Directory -Force $prefix
-          Set-Content "$prefix/package.json" '{"private":true}'
-          bun add --cwd "$prefix" --ignore-scripts @deepseek-ai/dsh@0.2.2-rc.5
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Set-Content "$prefix/dsh.cmd" '@node "%~dp0node_modules\@deepseek-ai\dsh\lib\bin.js" %*'
-          $prefix >> $env:GITHUB_PATH
-      - run: ./install.ps1
+      - run: ./install.ps1 -WithHarness
       - shell: pwsh
         run: |
           & "$env:LOCALAPPDATA\hfut-dsh\dsh-hfut.cmd" --help
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          $env:PATH = "$env:LOCALAPPDATA\hfut-dsh\cli;$env:PATH"
           $result = & "$env:LOCALAPPDATA\hfut-dsh\venv\Scripts\python.exe" -X utf8 smoke.py
           if ($LASTEXITCODE -ne 0) { throw 'Harness failed' }
           $result
