@@ -102,6 +102,7 @@ with tempfile.TemporaryDirectory() as tmp:
             browser.close()
             portal.shutdown()
             print("Edge login fixture OK")
+    if "--edge-only" in sys.argv: sys.exit(0)
     config = home / ".config" / "hfut-dsh"
     config.mkdir(parents=True)
     (config / "webvpn-cookie").write_text("test=mock")
